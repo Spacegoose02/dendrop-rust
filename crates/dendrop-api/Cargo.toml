@@ -1,0 +1,22 @@
+[package]
+name = "dendrop-api"
+description = "A client for the DenDrop chat server's HTTP API and live gateway."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures.workspace = true
+url.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

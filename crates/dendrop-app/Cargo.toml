@@ -1,0 +1,23 @@
+[package]
+name = "dendrop-app"
+description = "DenDrop for the desktop, in Rust with iced."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dendrop"
+path = "src/main.rs"
+
+[dependencies]
+dendrop-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+url.workspace = true
+iced = { version = "0.14", features = ["tokio"] }
+directories = "6"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
