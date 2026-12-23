@@ -91,6 +91,8 @@ struct Chat {
     open: Option<Open>,
     draft: String,
     sending: bool,
+    /// The draft as it was when the message being sent went off.
+    sent_draft: String,
     gateway: Option<gateway::Sender>,
     connection: Connection,
     /// Who's typing where, and when they last said so.
@@ -278,6 +280,7 @@ impl App {
             open: None,
             draft: String::new(),
             sending: false,
+            sent_draft: String::new(),
             gateway: None,
             connection: Connection::Connecting,
             typing: HashMap::new(),
@@ -560,13 +563,18 @@ impl Chat {
                 open.loading_older = false;
                 match result {
                     Ok(page) => {
-                        open.at_start = page.len() < PAGE as usize;
+                        let full = page.len() >= PAGE as usize;
                         if older {
+                            open.at_start = !full;
                             let mut page = page;
                             page.append(&mut open.messages);
                             open.messages = page;
                         } else {
-                            open.messages = page;
+                            // After a reconnect this is a refresh: keep the earlier messages
+                            // already scrolled back to, unless messages were missed in between.
+                            if !merge_latest(&mut open.messages, page) {
+                                open.at_start = !full;
+                            }
                             if let Some(last) = open.messages.last().map(|m| m.id) {
                                 return self.mark_read(conversation, last);
                             }
@@ -609,6 +617,7 @@ impl Chat {
                     return Task::none();
                 }
                 self.sending = true;
+                self.sent_draft = self.draft.clone();
                 let (client, conversation) = (self.client.clone(), open.conversation);
                 return Task::perform(
                     async move {
@@ -624,7 +633,11 @@ impl Chat {
                 self.sending = false;
                 match result {
                     Ok(message) => {
-                        self.draft.clear();
+                        // Only clear the box if it still holds what was sent: opening another
+                        // chat while it was sending starts a new draft, which is kept.
+                        if self.draft == self.sent_draft {
+                            self.draft.clear();
+                        }
                         self.last_typing_sent = None;
                         self.add_message(message);
                     }
@@ -1377,6 +1390,25 @@ fn minutes_between(a: &str, b: &str) -> i64 {
     }
 }
 
+/// Puts the newest page of a chat in place of the messages it covers, keeping the earlier ones
+/// before it. Returns whether earlier ones were kept. When the page doesn't reach back to what was
+/// shown (more was missed than one page), it replaces everything, so no gap is left in between.
+fn merge_latest(shown: &mut Vec<Message>, page: Vec<Message>) -> bool {
+    let overlaps = match (page.first(), shown.last()) {
+        (Some(first), Some(newest)) => first.id <= newest.id,
+        _ => false,
+    };
+    if !overlaps {
+        *shown = page;
+        return false;
+    }
+    let first = page[0].id;
+    shown.retain(|m| m.id < first);
+    let kept = !shown.is_empty();
+    shown.extend(page);
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,5 +1434,47 @@ mod tests {
             4
         );
         assert_eq!(minutes_between("bad", "2026-12-20T10:00:00.000Z"), i64::MAX);
+    }
+
+    fn messages(ids: impl IntoIterator<Item = Id>, body: &str) -> Vec<Message> {
+        ids.into_iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "conversationId": 1, "authorId": 1, "body": body,
+                    "createdAt": "2026-12-20T10:00:00.000Z",
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn ids(shown: &[Message]) -> Vec<Id> {
+        shown.iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn refresh_keeps_earlier_messages() {
+        // Scrolled back to 1..=10; while offline 11 and 12 came and 9 was edited.
+        let mut shown = messages(1..=10, "old");
+        let mut page = messages(8..=12, "new");
+        page[1].body = "edited".into();
+        assert!(merge_latest(&mut shown, page));
+        assert_eq!(ids(&shown), (1..=12).collect::<Vec<_>>());
+        assert_eq!(shown[8].body, "edited", "the page's copy wins");
+        assert_eq!(shown[0].body, "old");
+    }
+
+    #[test]
+    fn refresh_replaces_when_too_much_was_missed() {
+        let mut shown = messages(1..=10, "old");
+        assert!(!merge_latest(&mut shown, messages(20..=24, "new")));
+        assert_eq!(ids(&shown), (20..=24).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn first_load_takes_the_page() {
+        let mut shown = Vec::new();
+        assert!(!merge_latest(&mut shown, messages(1..=3, "new")));
+        assert_eq!(ids(&shown), vec![1, 2, 3]);
     }
 }
